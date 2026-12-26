@@ -206,6 +206,8 @@ verify`. The watcher test then passed 5 reruns, and again with the pre-fix
 
 ### 10. `docker compose pull` cannot fetch the published image
 
+- **Resolved:** the package is public since December 2026; an anonymous request
+  for `latest` is answered. The rest of this item is how it was.
 - **Type:** bug (local tooling, not the app).
 - **What is wrong:** `docker compose pull` returns **403 Forbidden** for
   `ghcr.io/makreeltje/prints-portal:latest` from a shell not logged in to
@@ -220,6 +222,9 @@ verify`. The watcher test then passed 5 reruns, and again with the pre-fix
 
 ### 11. Nothing automates a backup
 
+- **Resolved:** the `backup` service in `docker-compose.yml` makes a daily
+  backup of the database and the data folder, and `backup.js stdout` writes the
+  database alone to stdout. The rest of this item is how it was.
 - **Type:** feature.
 - **What is wrong:** `docs/DEPLOYMENT.md` documents backups as a manual step
   (`sqlite3 … ".backup out.db"`), and there is no backup feature or scheduled

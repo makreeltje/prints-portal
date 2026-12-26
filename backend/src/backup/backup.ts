@@ -99,6 +99,22 @@ async function backupSqlite(source: string, destination: string): Promise<void> 
   }
 }
 
+/** A consistent copy of the SQLite database, in memory, while the app keeps writing. */
+export async function serializeDatabase({
+  database: target,
+}: Pick<BackupSettings, 'database'>): Promise<Buffer> {
+  if (target.dialect !== 'sqlite' || target.filename === ':memory:') {
+    throw new Error('The database is not an SQLite file; use the dump tool of that database.');
+  }
+  const { default: Database } = await import('better-sqlite3');
+  const database = new Database(target.filename, { readonly: true, fileMustExist: true });
+  try {
+    return database.serialize();
+  } finally {
+    database.close();
+  }
+}
+
 async function copyDataDir(source: string, destination: string, excluded: Set<string>) {
   await cp(source, destination, {
     recursive: true,

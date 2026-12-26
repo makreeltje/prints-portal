@@ -91,10 +91,13 @@ jobs:
           tags: prints-portal:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # As locked down as a Kubernetes pod: only /data is writable.
       - name: Container becomes healthy
         run: |
           mkdir -p "$RUNNER_TEMP/prints"
-          docker run -d --name pp -v "$RUNNER_TEMP/prints:/prints:ro" \
+          docker run -d --name pp \
+            --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            -v pp-data:/data -v "$RUNNER_TEMP/prints:/prints:ro" \
             -e SESSION_SECRET="$(openssl rand -base64 48)" \
             -e ADMIN_EMAIL=ci@example.org -e ADMIN_PASSWORD="$(openssl rand -base64 24)" \
             --health-interval=2s --health-start-period=2s prints-portal:ci
@@ -106,6 +109,23 @@ jobs:
           docker logs pp
           echo "container did not become healthy (last status: $status)"
           exit 1
+      - name: Container is alive and ready
+        run: |
+          for probe in livez readyz; do
+            docker exec pp node -e "fetch('http://127.0.0.1:8080/$probe').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))" \
+              || { docker logs pp; echo "/$probe failed"; exit 1; }
+          done
+      - name: Backup of the running container is a valid database
+        run: |
+          docker exec pp node backend/dist/cli/backup.js stdout > "$RUNNER_TEMP/backup.db"
+          # The Admin made at start-up must be in the copy.
+          docker run --rm -i prints-portal:ci sh -c 'cat > /tmp/backup.db && node -e "
+            const db = new (require(\"better-sqlite3\"))(\"/tmp/backup.db\");
+            const check = db.pragma(\"integrity_check\", { simple: true });
+            const users = db.prepare(\"select count(*) from users\").pluck().get();
+            console.log({ check, users });
+            process.exit(check === \"ok\" && users === 1 ? 0 : 1);
+          "' < "$RUNNER_TEMP/backup.db"
       - name: Container refuses to start without a session secret
         run: |
           if docker run --rm -v "$RUNNER_TEMP/prints:/prints:ro" prints-portal:ci; then

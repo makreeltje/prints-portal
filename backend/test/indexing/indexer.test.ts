@@ -1,4 +1,4 @@
-import { appendFile, rename, rm, utimes } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, rename, rm, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AppDatabase } from '../../src/db/connection.js';
@@ -264,6 +264,67 @@ describe.each(TEST_DATABASES)('indexer on $name', ({ url }) => {
       that comes back comes back with its settings.
     */
     expect(await customer('Koen')).toMatchObject({ seen_at: null, no_billing: 1 });
+  });
+
+  describe('with an empty prints folder, as after a failed mount', () => {
+    const statuses = async () =>
+      (await db.selectFrom('print_records').select('status').execute()).map((r) => r.status);
+    const seen = async () =>
+      (
+        await db
+          .selectFrom('customers')
+          .select('customer_folder')
+          .where('seen_at', 'is not', null)
+          .execute()
+      ).length;
+
+    async function emptyRoot(): Promise<void> {
+      for (const entry of await readdir(root)) {
+        await rm(path.join(root, entry), { recursive: true });
+      }
+    }
+
+    it('archives nothing and forgets no klant, whichever way the change comes in', async () => {
+      const warnings: string[] = [];
+      indexer = new Indexer({
+        db,
+        printsRoot: root,
+        logger: { info: () => undefined, warn: (_obj, msg) => warnings.push(msg) },
+      });
+      await indexer.indexAll();
+      const klanten = await seen();
+      expect(await indexer.rootLooksUnmounted()).toBe(false);
+
+      await emptyRoot();
+      expect(await indexer.indexAll()).toMatchObject({ archived: 0 });
+      expect(await indexer.indexCustomer('Koen')).toMatchObject({ archived: 0 });
+      expect(
+        await indexer.indexProject({ customerFolder: 'Esmee', projectFolder: 'Keychain' }),
+      ).toMatchObject({ archived: 0 });
+
+      expect(new Set(await statuses())).toEqual(new Set(['indexed']));
+      expect(await seen()).toBe(klanten);
+      expect(await indexer.rootLooksUnmounted()).toBe(true);
+      expect(warnings).toEqual([expect.stringContaining('the prints folder is empty')]);
+    });
+
+    it('archives nothing when the folder itself is gone', async () => {
+      await indexer.indexAll();
+      await rm(root, { recursive: true });
+      await expect(indexer.indexAll()).rejects.toThrow('ENOENT');
+      await expect(indexer.indexCustomer('Koen')).rejects.toThrow('ENOENT');
+      expect(new Set(await statuses())).toEqual(new Set(['indexed']));
+    });
+
+    it('archives again as soon as there is one klant folder', async () => {
+      await indexer.indexAll();
+      await emptyRoot();
+      await mkdir(path.join(root, 'Koen'));
+      expect(await indexer.indexAll()).toMatchObject({ archived: 5 });
+      // Nothing indexed is left, so an empty folder is no contradiction any more.
+      await emptyRoot();
+      expect(await indexer.rootLooksUnmounted()).toBe(false);
+    });
   });
 
   it('keeps a klant whose folder is still there with nothing in it', async () => {

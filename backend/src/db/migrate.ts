@@ -49,6 +49,12 @@ export async function migrateToLatest(db: AppDatabase): Promise<string[]> {
   return (results ?? []).map((result) => result.migrationName);
 }
 
+/** Whether every migration this version knows has been applied; changes nothing. */
+export async function isMigrated(db: AppDatabase): Promise<boolean> {
+  const migrations = await new Migrator({ db, provider }).getMigrations();
+  return migrations.every((migration) => migration.executedAt !== undefined);
+}
+
 /** Migrates up or down to one named migration; used by tests of data migrations. */
 export async function migrateTo(db: AppDatabase, name: string): Promise<void> {
   const { error } = await new Migrator({ db, provider }).migrateTo(name);

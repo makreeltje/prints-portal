@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config/config.js';
 import { createDatabase } from '../src/db/connection.js';
+import { migrateToLatest } from '../src/db/migrate.js';
 import { TEST_SESSION_SECRET } from './helpers/app.js';
+import { makePrintsTree } from './helpers/prints-tree.js';
 
 let tempDir: string;
 let app: FastifyInstance | undefined;
@@ -73,6 +75,75 @@ describe('GET /healthz', () => {
     const server = await start({ PRINTS_ROOT: path.join(tempDir, 'secret-folder') });
     const response = await server.inject({ method: 'GET', url: '/healthz' });
     expect(response.body).not.toContain('secret-folder');
+  });
+});
+
+describe('GET /healthz with an empty prints folder', () => {
+  it('is degraded only while the database has indexed prints', async () => {
+    const root = await makePrintsTree();
+    const db = await createDatabase({ dialect: 'sqlite', filename: ':memory:' });
+    await migrateToLatest(db);
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      DATA_DIR: tempDir,
+      SESSION_SECRET: TEST_SESSION_SECRET,
+      PRINTS_ROOT: root,
+    });
+    app = await buildApp({ config, db });
+    const server = app;
+    const health = async () => {
+      const response = await server.inject({ method: 'GET', url: '/healthz' });
+      expect(response.statusCode).toBe(200);
+      return response.json<{ status: string }>().status;
+    };
+
+    try {
+      await server.services.indexer.indexAll();
+      expect(await health()).toBe('ok');
+      await rm(root, { recursive: true });
+      await mkdir(root);
+      expect(await health()).toBe('degraded');
+      // A new install: empty, and nothing indexed yet.
+      await db.deleteFrom('print_records').execute();
+      expect(await health()).toBe('ok');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('GET /livez and /readyz', () => {
+  it('is alive but not ready when the database is unreachable', async () => {
+    const server = await start({
+      PRINTS_ROOT: tempDir,
+      DATABASE_URL: 'postgres://portal:portal@127.0.0.1:1/portal',
+    });
+    const live = await server.inject({ method: 'GET', url: '/livez' });
+    expect(live.statusCode).toBe(200);
+    expect(live.headers['cache-control']).toBe('no-store');
+    expect(live.json()).toEqual({ status: 'ok' });
+
+    const ready = await server.inject({ method: 'GET', url: '/readyz' });
+    expect(ready.statusCode).toBe(503);
+    expect(ready.json()).toEqual({ status: 'error' });
+  });
+
+  it('is ready once the migrations are done, also without the prints folder', async () => {
+    const db = await createDatabase({ dialect: 'sqlite', filename: ':memory:' });
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      DATA_DIR: tempDir,
+      SESSION_SECRET: TEST_SESSION_SECRET,
+      PRINTS_ROOT: path.join(tempDir, 'does-not-exist'),
+    });
+    app = await buildApp({ config, db });
+    expect((await app.inject({ method: 'GET', url: '/readyz' })).statusCode).toBe(503);
+
+    await migrateToLatest(db);
+    const ready = await app.inject({ method: 'GET', url: '/readyz' });
+    expect(ready.statusCode).toBe(200);
+    expect(ready.headers['cache-control']).toBe('no-store');
+    expect(ready.json()).toEqual({ status: 'ok' });
   });
 });
 

@@ -6,11 +6,21 @@
  *   node backend/dist/cli/backup.js list                       show the backups
  *   node backend/dist/cli/backup.js check                      exit 1 when the newest is too old
  *   node backend/dist/cli/backup.js restore <backup> <folder>  restore into an empty folder
+ *   node backend/dist/cli/backup.js stdout > copy.db           only the database, to stdout
+ *
+ * `stdout` writes nothing but the database there; messages go to stderr. There is no npm
+ * script for it on purpose: npm prints its own lines to stdout.
  *
  * Settings: DATA_DIR, DATABASE_URL, BACKUP_DIR, BACKUP_TIME, BACKUP_KEEP_*.
  */
 import path from 'node:path';
-import { createBackup, listBackups, newestBackupAge, restoreBackup } from '../backup/backup.js';
+import {
+  createBackup,
+  listBackups,
+  newestBackupAge,
+  restoreBackup,
+  serializeDatabase,
+} from '../backup/backup.js';
 import {
   BackupSettingsError,
   loadBackupSettings,
@@ -59,6 +69,17 @@ async function schedule(settings: BackupSettings): Promise<never> {
   }
 }
 
+function writeToStdout(data: Buffer): Promise<void> {
+  return new Promise((resolve, reject) => {
+    // A reader that goes away (EPIPE) or a full disk must not pass for a backup.
+    process.stdout.once('error', reject);
+    process.stdout.write(data, (error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+  });
+}
+
 async function main(): Promise<number> {
   const [command = 'run', ...args] = process.argv.slice(2);
   const settings = loadBackupSettings(process.env);
@@ -90,8 +111,17 @@ async function main(): Promise<number> {
       log(`restored ${resolved} (made ${manifest.createdAt}) into ${path.resolve(target)}`);
       return 0;
     }
+    case 'stdout':
+      if (args.length > 0 || process.stdout.isTTY) {
+        console.error('Usage: stdout > <file> (no arguments, and not to a terminal)');
+        return 2;
+      }
+      await writeToStdout(await serializeDatabase(settings));
+      return 0;
     default:
-      console.error(`Unknown command "${command}". Use run, schedule, list, check or restore.`);
+      console.error(
+        `Unknown command "${command}". Use run, schedule, list, check, restore or stdout.`,
+      );
       return 2;
   }
 }
