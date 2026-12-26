@@ -222,9 +222,9 @@ verify`. The watcher test then passed 5 reruns, and again with the pre-fix
 
 ### 11. Nothing automates a backup
 
-- **Partly done:** `backend/src/cli/backup.ts` writes a consistent copy of the
-  SQLite database to stdout while the app runs. Scheduling it, and copying
-  `invoices/` and `branding/`, is still open.
+- **Resolved:** the `backup` service in `docker-compose.yml` makes a daily
+  backup of the database and the data folder, and `backup.js stdout` writes the
+  database alone to stdout. The rest of this item is how it was.
 - **Type:** feature.
 - **What is wrong:** `docs/DEPLOYMENT.md` documents backups as a manual step
   (`sqlite3 … ".backup out.db"`), and there is no backup feature or scheduled

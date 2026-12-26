@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Backup command `node backend/dist/cli/backup.js`: writes a consistent copy of the SQLite database
+- `backup` service in `docker-compose.yml`: a daily backup of the SQLite database (online backup,
+  consistent while the app writes) and the data folder (invoice PDFs and snapshots), with
+  daily/weekly/monthly retention, a healthcheck on the newest backup, and a `restore` command.
+  Settings `BACKUP_DIR`, `BACKUP_TIME`, `BACKUP_KEEP_*`; steps in `docs/DEPLOYMENT.md`.
+- `backup.js stdout`: writes a consistent copy of the SQLite database
   to stdout while the app runs.
 - `/livez` (the process answers) and `/readyz` (the database answers and is migrated) next to
   `/healthz`.

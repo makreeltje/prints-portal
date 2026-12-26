@@ -117,7 +117,7 @@ jobs:
           done
       - name: Backup of the running container is a valid database
         run: |
-          docker exec pp node backend/dist/cli/backup.js > "$RUNNER_TEMP/backup.db"
+          docker exec pp node backend/dist/cli/backup.js stdout > "$RUNNER_TEMP/backup.db"
           # The Admin made at start-up must be in the copy.
           docker run --rm -i prints-portal:ci sh -c 'cat > /tmp/backup.db && node -e "
             const db = new (require(\"better-sqlite3\"))(\"/tmp/backup.db\");

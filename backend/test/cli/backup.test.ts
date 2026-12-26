@@ -11,7 +11,7 @@ import { migrateToLatest } from '../../src/db/migrate.js';
 const backend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 /** Runs the command as its own process: what reaches stdout is the point. */
-function backup(env: Record<string, string>, args: string[] = []) {
+function backup(env: Record<string, string>, args: string[] = ['stdout']) {
   return spawnSync(process.execPath, ['--import', 'tsx', 'src/cli/backup.ts', ...args], {
     cwd: backend,
     // No SESSION_SECRET: a backup job does not need one.
@@ -20,7 +20,7 @@ function backup(env: Record<string, string>, args: string[] = []) {
   });
 }
 
-describe('backup command', () => {
+describe('backup.js stdout', () => {
   let dataDir: string;
   let db: AppDatabase | null;
 
@@ -66,14 +66,20 @@ describe('backup command', () => {
   }, 30_000);
 
   it.each([
-    ['the database does not exist', {}, [], 'backup failed'],
-    ['the database is not SQLite', { DATABASE_URL: 'postgres://u:secret@db/pp' }, [], 'postgres'],
-    ['it gets an argument', {}, ['out.db'], 'no arguments'],
+    ['the database does not exist', {}, ['stdout'], 1, 'unable to open database file'],
+    [
+      'the database is not SQLite',
+      { DATABASE_URL: 'postgres://u:secret@db/pp' },
+      ['stdout'],
+      1,
+      'not an SQLite file',
+    ],
+    ['it gets an argument', {}, ['stdout', 'out.db'], 2, 'no arguments'],
   ])(
     'fails with nothing on stdout when %s',
-    (_name, env, args, message) => {
+    (_name, env, args, code, message) => {
       const result = backup({ DATA_DIR: dataDir, ...env }, args);
-      expect(result.status).toBe(1);
+      expect(result.status).toBe(code);
       expect(result.stdout).toHaveLength(0);
       expect(result.stderr.toString()).toContain(message);
       expect(result.stderr.toString()).not.toContain('secret');
