@@ -91,6 +91,62 @@ server {
 }
 ```
 
+## Kubernetes
+
+The image runs as it is. What the deployment has to set:
+
+- **One replica, strategy `Recreate`.** SQLite, the index queue, the live
+  updates and the rate limits all belong to one process.
+- **Volumes:** a persistent volume on `/data`, and the prints folder read-only
+  on `/prints`. With `hostPath`, use type `Directory`, so the pod does not start
+  when the folder is missing.
+- **File events** work on a local disk. On a network share, set
+  `WATCH_POLLING=true`.
+- **Security:** nothing outside `/data` is written, so the root filesystem can
+  be read-only. CI starts the image this way, without capabilities.
+- **`TRUSTED_PROXIES`:** every proxy between the visitor and the pod, not only
+  the last one. If one is missing, all visitors look like one address and share
+  the rate limits for signing in and for Deel-links.
+- **`PUBLIC_URL`:** the public address. The OIDC redirect is built from it and
+  must be registered with the provider.
+- **Secrets:** `SESSION_SECRET` and `OIDC_CLIENT_SECRET`. A new
+  `SESSION_SECRET` signs everyone out.
+- **`SPOOLMAN_URL`:** the Service name, when Spoolman runs in the cluster too.
+- **Memory:** measure with your own prints folder before you choose a limit.
+
+The parts of the pod that are specific to this app:
+
+```yaml
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    runAsNonRoot: true
+    fsGroup: 1000
+  containers:
+    - name: prints-portal
+      image: ghcr.io/makreeltje/prints-portal:latest # better: a fixed version tag
+      ports:
+        - containerPort: 8080
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      livenessProbe:
+        httpGet: { path: /livez, port: 8080 }
+      readinessProbe:
+        httpGet: { path: /readyz, port: 8080 }
+        timeoutSeconds: 5 # the app itself waits up to 3 seconds for the database
+```
+
+Back up the database before an update (see [Backups](#backups)):
+
+```bash
+kubectl exec deploy/prints-portal -- node backend/dist/cli/backup.js > prints-portal-backup.db
+```
+
 ## PostgreSQL or MariaDB
 
 SQLite on the data volume is the default and is enough for one workshop. For
@@ -123,12 +179,24 @@ Back up **`DATA_DIR`** (the `data` volume). It holds:
 The prints folder is yours and is never written to, so back it up as you
 already do. With PostgreSQL or MariaDB, back the database up separately.
 
-A simple copy while the app runs is fine for the files. For SQLite, stop the
-container or use `sqlite3 prints-portal.db ".backup out.db"` so you do not
-copy a database mid-write.
+A simple copy while the app runs is fine for the files, but not for SQLite:
+that can catch the database mid-write. This command writes a consistent copy
+to stdout while the app runs:
 
-Restoring is the reverse: put the volume back, start the container. The index
-rebuilds itself from the prints folder if anything is missing.
+```bash
+docker compose exec -T prints-portal node backend/dist/cli/backup.js > prints-portal-backup.db
+```
+
+It exits with a code other than 0 when something is wrong, so check that before
+you keep the file; messages go to stderr. The copy is held in memory, which is
+fine for a database of a few MB. It works for SQLite only and holds the
+database only: `invoices/` and `branding/` still have to be copied as files.
+
+To restore, stop the container, put the files back in the volume and the copy
+at `/data/prints-portal.db`, owned by uid 1000. **Delete
+`prints-portal.db-wal` and `prints-portal.db-shm`** if they are there: they
+belong to the old database. Then start the container. The index rebuilds itself
+from the prints folder if anything is missing.
 
 ## Upgrading
 
@@ -151,9 +219,28 @@ means it is up. The app exits with every problem listed if a setting is wrong.
 
 ## Health
 
-`GET /healthz` returns the state of the database and the prints folder, and
-answers `503` when either is down, so it works as a container healthcheck
-(the image already has one) or an uptime probe. It needs no sign-in.
+None of these needs a sign-in:
+
+| Address        | Answers `200` when                                        | Use it for                                               |
+| -------------- | --------------------------------------------------------- | -------------------------------------------------------- |
+| `GET /healthz` | the database answers                                      | the container healthcheck (built into the image), uptime |
+| `GET /livez`   | the process answers; the database is not looked at        | a liveness probe: a restart does not repair a database   |
+| `GET /readyz`  | the database answers and every migration has been applied | a readiness probe                                        |
+
+Otherwise `/healthz` and `/readyz` answer `503`. `/healthz` also returns the
+state of the prints folder. A problem there gives `200` with the status
+`degraded`, because the portal still works without it.
+
+### An empty prints folder
+
+A prints folder without a single klant folder, while the portal has indexed
+prints, is what a failed mount looks like. The portal then archives nothing,
+logs a warning and reports the folder as `down` in `/healthz`. Everything
+continues by itself after the next scan or restart with the folder back.
+
+This also means that removing the **last** klant folder archives nothing. If you
+really emptied the folder, put one (empty) klant folder in it and choose
+**Opnieuw indexeren**.
 
 ## If file changes are not picked up
 

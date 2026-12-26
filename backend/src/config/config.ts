@@ -85,19 +85,39 @@ export interface ConfigDefaults {
   staticDir: string | null;
 }
 
+type Environment = Record<string, string | undefined>;
+
+/** A trimmed setting; an empty value counts as unset. */
+function readSetting(env: Environment, key: string): string | undefined {
+  const value = env[key]?.trim();
+  return value === undefined || value === '' ? undefined : value;
+}
+
+function readDataDir(env: Environment): string {
+  return path.resolve(readSetting(env, 'DATA_DIR') ?? '/data');
+}
+
+/**
+ * Where the database is, on its own: the backup command needs no other
+ * setting, so it also runs where SESSION_SECRET is not set.
+ */
+export function readDatabaseTarget(env: Environment): DatabaseTarget {
+  const url = readSetting(env, 'DATABASE_URL');
+  return url === undefined
+    ? { dialect: 'sqlite', filename: path.join(readDataDir(env), 'prints-portal.db') }
+    : parseDatabaseUrl(url);
+}
+
 /**
  * Builds the configuration from environment variables. Collects every problem
  * before failing, so a misconfigured container reports all of them at once.
  */
 export function loadConfig(
-  env: Record<string, string | undefined>,
+  env: Environment,
   defaults: ConfigDefaults = { staticDir: null },
 ): AppConfig {
   const problems: string[] = [];
-  const read = (key: string): string | undefined => {
-    const value = env[key]?.trim();
-    return value === undefined || value === '' ? undefined : value;
-  };
+  const read = (key: string): string | undefined => readSetting(env, key);
 
   const environment = parseEnvironment(read('NODE_ENV'));
 
@@ -107,21 +127,15 @@ export function loadConfig(
     problems.push(`PORT must be a whole number between 1 and 65535 (got "${portText}")`);
   }
 
-  const dataDir = path.resolve(read('DATA_DIR') ?? '/data');
+  const dataDir = readDataDir(env);
   const printsRoot = path.resolve(read('PRINTS_ROOT') ?? '/prints');
 
-  let database: DatabaseTarget = {
-    dialect: 'sqlite',
-    filename: path.join(dataDir, 'prints-portal.db'),
-  };
-  const databaseUrl = read('DATABASE_URL');
-  if (databaseUrl !== undefined) {
-    try {
-      database = parseDatabaseUrl(databaseUrl);
-    } catch (error) {
-      if (!(error instanceof DatabaseUrlError)) throw error;
-      problems.push(error.message);
-    }
+  let database: DatabaseTarget | null = null;
+  try {
+    database = readDatabaseTarget(env);
+  } catch (error) {
+    if (!(error instanceof DatabaseUrlError)) throw error;
+    problems.push(error.message);
   }
 
   const logLevelText = (read('LOG_LEVEL') ?? 'info').toLowerCase();
@@ -184,7 +198,7 @@ export function loadConfig(
     }
   }
 
-  if (problems.length > 0) throw new ConfigError(problems);
+  if (problems.length > 0 || database === null) throw new ConfigError(problems);
 
   return {
     environment,

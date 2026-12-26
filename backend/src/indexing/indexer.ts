@@ -24,6 +24,9 @@ import { Scanner, type ProjectRef, type ScannedFile } from './scanner.js';
  *   - A klant folder that disappeared is forgotten as soon as the indexer
  *     walks it, by a full pass or by one customer: `seen_at` is cleared, the
  *     row and its billing settings stay.
+ *   - A prints folder without a single klant folder, while the database has
+ *     indexed prints, is what a failed mount looks like: nothing is archived
+ *     and no klant is forgotten until the folders are back.
  *   - Records with status Deleted are skipped entirely: never re-created,
  *     never flipped back to Indexed.
  *
@@ -80,6 +83,8 @@ export class Indexer {
   private readonly scanner: Scanner;
   private readonly autoExcludeFolders: readonly string[];
   private queue: Promise<unknown> = Promise.resolve();
+  /** One warning per time the folder goes empty, not one per print. */
+  private warnedEmptyRoot = false;
 
   constructor(private readonly options: IndexerOptions) {
     this.scanner = new Scanner(options.printsRoot, options.ignorePatterns);
@@ -92,6 +97,7 @@ export class Indexer {
       const summary = emptySummary();
       const refs = new Map<string, ProjectRef>();
       const customers = await this.scanner.listCustomers();
+      if (customers.length === 0 && (await this.keepForEmptyRoot())) return summary;
       for (const customer of customers) {
         for (const ref of await this.scanner.listProjects(customer)) refs.set(recordKey(ref), ref);
       }
@@ -121,8 +127,10 @@ export class Indexer {
         `[]` means the folder is there and empty, which is a klant with nothing
         in it and not a klant to forget.
       */
-      if (onDisk === null) await this.forgetCustomer(customerFolder);
-      else await this.rememberCustomers([customerFolder], false);
+      if (onDisk === null) {
+        if (await this.keepForEmptyRoot()) return summary;
+        await this.forgetCustomer(customerFolder);
+      } else await this.rememberCustomers([customerFolder], false);
       for (const ref of await this.knownRecords(customerFolder)) refs.set(recordKey(ref), ref);
       for (const ref of refs.values()) await this.indexOne(ref, summary, false);
       return summary;
@@ -182,6 +190,39 @@ export class Indexer {
       .set({ seen_at: null })
       .where('customer_folder', '=', folder)
       .execute();
+  }
+
+  /**
+   * True when the prints folder is there but holds no klant folder at all,
+   * while the database has indexed prints. That is what a failed mount looks
+   * like, so what is missing says nothing about what was removed.
+   *
+   * Raises when the prints folder itself cannot be read: that says as little.
+   */
+  async rootLooksUnmounted(): Promise<boolean> {
+    if ((await this.scanner.listCustomers()).length > 0) return false;
+    const indexed = await this.options.db
+      .selectFrom('print_records')
+      .select('id')
+      .where('status', '=', 'indexed')
+      .where('origin', '=', 'indexed')
+      .limit(1)
+      .executeTakeFirst();
+    return indexed !== undefined;
+  }
+
+  /** The guard in front of everything that archives or forgets, with its warning. */
+  private async keepForEmptyRoot(): Promise<boolean> {
+    const unmounted = await this.rootLooksUnmounted();
+    if (unmounted && !this.warnedEmptyRoot) {
+      this.options.logger?.warn(
+        { printsRoot: this.options.printsRoot },
+        'the prints folder is empty but the database has indexed prints; ' +
+          'nothing is archived, check that the folder is mounted',
+      );
+    }
+    this.warnedEmptyRoot = unmounted;
+    return unmounted;
   }
 
   indexProject(ref: ProjectRef, force = false): Promise<IndexSummary> {
@@ -257,6 +298,8 @@ export class Indexer {
     if (files === null) {
       if (existing === undefined) return 'absent';
       if (existing.status === 'archived') return 'unchanged';
+      // Checked here too: the watcher comes in per print, and a mount can drop mid-scan.
+      if (await this.keepForEmptyRoot()) return 'unchanged';
       await db.transaction().execute(async (trx) => {
         await trx.deleteFrom('print_assets').where('print_record_id', '=', existing.id).execute();
         await trx
@@ -269,6 +312,7 @@ export class Indexer {
       return 'archived';
     }
 
+    this.warnedEmptyRoot = false;
     const previous = new Map<string, PrintAssetTable>();
     if (existing !== undefined) {
       const assets = await db

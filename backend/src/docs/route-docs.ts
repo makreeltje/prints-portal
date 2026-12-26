@@ -140,6 +140,8 @@ export const ROUTE_DOCS: Record<RouteKey, { tag: ApiTag; summary: string }> = {
 
   // ----------------------------------------------------------------- systeem
   'GET /healthz': { tag: 'Systeem', summary: 'Status van database en printsmap' },
+  'GET /livez': { tag: 'Systeem', summary: 'Of het proces antwoordt' },
+  'GET /readyz': { tag: 'Systeem', summary: 'Of de database klaar is voor gebruik' },
   'POST /api/admin/reindex': { tag: 'Systeem', summary: 'Opnieuw indexeren' },
   'GET /api/live': { tag: 'Systeem', summary: 'Live updates (WebSocket)' },
 };

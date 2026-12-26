@@ -5,6 +5,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Backup command `node backend/dist/cli/backup.js`: writes a consistent copy of the SQLite database
+  to stdout while the app runs.
+- `/livez` (the process answers) and `/readyz` (the database answers and is migrated) next to
+  `/healthz`.
+- Kubernetes section in `docs/DEPLOYMENT.md`. CI now starts the image with a read-only root
+  filesystem and without capabilities, and checks a backup made from it.
+
+### Fixed
+
+- An empty prints folder, which is what a failed mount looks like, no longer archives every print.
+  The app logs a warning and `/healthz` reports the folder as down until it is back.
+
 ## [1.0.0] - 2026-10-07
 
 ### Added

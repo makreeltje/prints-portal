@@ -21,7 +21,7 @@ import { registerErrorHandler } from './core/error-handler.js';
 import { redactUrl } from './core/log-redaction.js';
 import { openapiOptions, registerOpenapiRoute } from './docs/openapi.js';
 import { registerRouteDocs } from './docs/route-docs.js';
-import { checkHealth } from './health/health.js';
+import { checkHealth, checkReady } from './health/health.js';
 import { Indexer } from './indexing/indexer.js';
 import { registerPrintRoutes } from './prints/routes.js';
 import { RealtimeHub } from './realtime/hub.js';
@@ -147,6 +147,7 @@ export async function buildApp({
     const report = await checkHealth({
       db,
       printsRoot: config.printsRoot,
+      rootLooksUnmounted: () => indexer.rootLooksUnmounted(),
       onProblem: (check, error) => {
         request.log.warn({ check, err: error }, 'health check failed');
       },
@@ -155,6 +156,25 @@ export async function buildApp({
       .code(report.status === 'error' ? 503 : 200)
       .header('cache-control', 'no-store')
       .send(report);
+  });
+
+  // Liveness: the process answers. A restart does not repair a database, so it is not asked.
+  app.get('/livez', { logLevel: 'warn' }, (_request, reply) =>
+    reply.header('cache-control', 'no-store').send({ status: 'ok' }),
+  );
+
+  // Readiness: the database answers and is migrated.
+  app.get('/readyz', { logLevel: 'warn' }, async (request, reply) => {
+    const ready = await checkReady({
+      db,
+      onProblem: (check, error) => {
+        request.log.warn({ check, err: error }, 'readiness check failed');
+      },
+    });
+    return reply
+      .code(ready ? 200 : 503)
+      .header('cache-control', 'no-store')
+      .send({ status: ready ? 'ok' : 'error' });
   });
 
   await registerSpa(app, config.staticDir);

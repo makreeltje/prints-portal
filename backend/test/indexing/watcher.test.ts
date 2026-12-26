@@ -1,4 +1,4 @@
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AppDatabase } from '../../src/db/connection.js';
@@ -112,6 +112,20 @@ describe('PrintsWatcher', () => {
   it('archives a project whose folder is removed', async () => {
     await rm(path.join(root, 'Esmee', 'Board game'), { recursive: true });
     await eventually(async () => (await status('Esmee/Board game')) === 'archived');
+  });
+
+  it('archives a removed klant, but nothing when the whole folder goes empty', async () => {
+    await rm(path.join(root, 'Koen'), { recursive: true });
+    await eventually(async () => (await status('Koen/Bloembak clips')) === 'archived');
+
+    // All in one go, like a mount that drops: well within the quiet period.
+    await Promise.all(
+      (await readdir(root)).map((entry) => rm(path.join(root, entry), { recursive: true })),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await indexer.idle();
+    expect(await status('Esmee/Keychain')).toBe('indexed');
+    expect(await status('Esmee/Board game')).toBe('indexed');
   });
 
   it('indexes a burst of changes in one project once', async () => {
